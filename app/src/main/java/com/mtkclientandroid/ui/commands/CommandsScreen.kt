@@ -139,7 +139,7 @@ fun CommandsScreen(
             ) {
                 items(commands, key = { it.cmd }) { cmd ->
                     CommandTile(cmd, vm.appliedFlags(cmd).isNotEmpty(), cmd.cmd in pinned, true) {
-                        onOpenReview(cmd)
+                        onOpenReview(cmd.cmd)
                     }
                 }
             }
@@ -151,7 +151,7 @@ fun CommandsScreen(
             ) {
                 items(commands, key = { it.cmd }) { cmd ->
                     CommandTile(cmd, vm.appliedFlags(cmd).isNotEmpty(), cmd.cmd in pinned, false) {
-                        onOpenReview(cmd)
+                        onOpenReview(cmd.cmd)
                     }
                 }
             }
