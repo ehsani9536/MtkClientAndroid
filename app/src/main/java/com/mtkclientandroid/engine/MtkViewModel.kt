@@ -235,9 +235,16 @@ class MtkViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             if (manager.hasPermission(device)) {
-                appendLog("Already have permission for ${device.deviceName}\n")
-                _deviceInfo.update { it.copy(vid = device.vendorId, pid = device.productId) }
-                _deviceState.value = DeviceUiState.Connected(null)
+    _lastError.value = null
+
+    appendLog("Already have permission for ${device.deviceName}\n")
+    _deviceInfo.update {
+        it.copy(
+            vid = device.vendorId,
+            pid = device.productId
+        )
+    }
+    _deviceState.value = DeviceUiState.Connected(null)
             } else {
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or (
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
