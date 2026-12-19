@@ -1,3 +1,4 @@
+
 package com.mtkclientandroid
 
 import android.content.Context
@@ -47,40 +48,113 @@ object UsbBridge {
     fun getPid(): Int = device?.productId ?: -1
 
     private fun findDevice(vid: Int, pid: Int): UsbDevice? =
-        manager?.deviceList?.values?.firstOrNull { it.vendorId == vid && it.productId == pid }
+        manager?.deviceList?.values?.firstOrNull {
+            it.vendorId == vid && it.productId == pid
+        }
+
+    private fun hasBulkPair(itf: UsbInterface): Boolean {
+        var hasIn = false
+        var hasOut = false
+
+        for (i in 0 until itf.endpointCount) {
+            val ep = itf.getEndpoint(i)
+
+            if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK) {
+                if (ep.direction == UsbConstants.USB_DIR_IN) {
+                    hasIn = true
+                }
+                if (ep.direction == UsbConstants.USB_DIR_OUT) {
+                    hasOut = true
+                }
+            }
+        }
+
+        return hasIn && hasOut
+    }
+
+    private fun describeInterface(itf: UsbInterface, index: Int): String {
+        val endpoints = mutableListOf<String>()
+
+        for (i in 0 until itf.endpointCount) {
+            val ep = itf.getEndpoint(i)
+
+            val direction = when (ep.direction) {
+                UsbConstants.USB_DIR_IN -> "IN"
+                UsbConstants.USB_DIR_OUT -> "OUT"
+                else -> "UNKNOWN"
+            }
+
+            val type = when (ep.type) {
+                UsbConstants.USB_ENDPOINT_XFER_BULK -> "BULK"
+                UsbConstants.USB_ENDPOINT_XFER_CONTROL -> "CONTROL"
+                UsbConstants.USB_ENDPOINT_XFER_INT -> "INTERRUPT"
+                UsbConstants.USB_ENDPOINT_XFER_ISOC -> "ISO"
+                else -> "UNKNOWN"
+            }
+
+            endpoints.add(
+                "$type-$direction addr=0x${ep.address.toString(16)} max=${ep.maxPacketSize}"
+            )
+        }
+
+        return "index=$index id=${itf.id} " +
+            "class=0x${itf.interfaceClass.toString(16)} " +
+            "subclass=0x${itf.interfaceSubclass.toString(16)} " +
+            "protocol=0x${itf.interfaceProtocol.toString(16)} " +
+            "endpoints=[${endpoints.joinToString("; ")}]"
+    }
 
     @JvmStatic
     fun detectDevices(): String {
         val arr = JSONArray()
+
         manager?.deviceList?.values?.forEach { d ->
             val o = JSONObject()
+
             o.put("vid", d.vendorId)
             o.put("pid", d.productId)
             o.put("name", d.deviceName)
             o.put("interfaces", d.interfaceCount)
             o.put("hasPermission", manager?.hasPermission(d) == true)
+
             val ifaces = JSONArray()
+
             for (i in 0 until d.interfaceCount) {
                 val itf = d.getInterface(i)
+
                 var bulkIn = 0
                 var bulkOut = 0
+
                 for (e in 0 until itf.endpointCount) {
                     val ep = itf.getEndpoint(e)
+
                     if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK) {
-                        if (ep.direction == UsbConstants.USB_DIR_IN) bulkIn++ else bulkOut++
+                        if (ep.direction == UsbConstants.USB_DIR_IN) {
+                            bulkIn++
+                        } else if (ep.direction == UsbConstants.USB_DIR_OUT) {
+                            bulkOut++
+                        }
                     }
                 }
+
                 val io = JSONObject()
                 io.put("index", i)
+                io.put("id", itf.id)
                 io.put("class", itf.interfaceClass)
                 io.put("subclass", itf.interfaceSubclass)
+                io.put("protocol", itf.interfaceProtocol)
                 io.put("bulkIn", bulkIn)
                 io.put("bulkOut", bulkOut)
+                io.put("hasBulkPair", hasBulkPair(itf))
+                io.put("description", describeInterface(itf, i))
+
                 ifaces.put(io)
             }
+
             o.put("ifaceDetail", ifaces)
             arr.put(o)
         }
+
         return arr.toString()
     }
 
@@ -93,6 +167,7 @@ object UsbBridge {
     @JvmStatic
     fun connect(portConfigJson: String, devClass: Int): Boolean {
         close(false)
+
         val mgr = manager
         if (mgr == null) {
             lastStatus = "UsbManager is null (init not called?)"
@@ -103,11 +178,13 @@ object UsbBridge {
         val configs = JSONArray(portConfigJson)
         var found: UsbDevice? = null
         var wantIface = -1
+
         loop@ for (i in 0 until configs.length()) {
             val c = configs.getJSONArray(i)
             val vid = c.getInt(0)
             val pid = c.getInt(1)
             val ifaceNum = if (c.length() > 2) c.getInt(2) else -1
+
             val d = findDevice(vid, pid)
             if (d != null) {
                 found = d
@@ -115,21 +192,27 @@ object UsbBridge {
                 break@loop
             }
         }
+
         if (found == null) {
-            found = mgr.deviceList?.values?.firstOrNull { it.vendorId == 0x0E8D }
+            found = mgr.deviceList?.values?.firstOrNull {
+                it.vendorId == 0x0E8D
+            }
             wantIface = -1
         }
+
         val dev = found
         if (dev == null) {
-            lastStatus = "No MTK USB device attached (looked for portconfig=$portConfigJson)"
+            lastStatus = "No MTK USB device attached"
             Log.w(TAG, lastStatus)
             return false
         }
+
         if (!mgr.hasPermission(dev)) {
-            lastStatus = "No USB permission for ${dev.deviceName} (vid=0x${dev.vendorId.toString(16)} pid=0x${dev.productId.toString(16)}). Tap Detect Device first."
+            lastStatus = "No USB permission for ${dev.deviceName}"
             Log.w(TAG, lastStatus)
             return false
         }
+
         val conn = mgr.openDevice(dev)
         if (conn == null) {
             lastStatus = "openDevice() failed for ${dev.deviceName}"
@@ -141,52 +224,72 @@ object UsbBridge {
             if (dev.configurationCount > 0) {
                 val cfg = dev.getConfiguration(0)
                 val okCfg = conn.setConfiguration(cfg)
-                Log.i(TAG, "setConfiguration(0) -> $okCfg (interfaces=${cfg.interfaceCount})")
-                if (!okCfg) {
-                    Log.w(TAG, "setConfiguration returned false; continuing")
-                }
+                Log.i(TAG, "setConfiguration(0) -> $okCfg")
             }
         } catch (e: Exception) {
             Log.w(TAG, "setConfiguration: ${e.message}")
         }
 
         var selectedIface: UsbInterface? = null
+        var selectedIndex = -1
+
+        // First preference: configured interface, but only if it has
+        // both bulk IN and bulk OUT endpoints.
         if (wantIface in 0 until dev.interfaceCount) {
-            selectedIface = dev.getInterface(wantIface)
-        } else {
+            val preferred = dev.getInterface(wantIface)
+
+            if (hasBulkPair(preferred)) {
+                selectedIface = preferred
+                selectedIndex = wantIface
+            } else {
+                Log.w(
+                    TAG,
+                    "Preferred interface $wantIface has no complete bulk pair; searching alternatives"
+                )
+            }
+        }
+
+        // Second preference: matching interface class with a bulk pair.
+        if (selectedIface == null) {
             for (i in 0 until dev.interfaceCount) {
-                val itf = dev.getInterface(i)
-                if (devClass == -1 || itf.interfaceClass == devClass) {
-                    selectedIface = itf
+                val candidate = dev.getInterface(i)
+
+                if (
+                    (devClass == -1 || candidate.interfaceClass == devClass) &&
+                    hasBulkPair(candidate)
+                ) {
+                    selectedIface = candidate
+                    selectedIndex = i
                     break
                 }
             }
-            if (selectedIface == null) {
-                for (i in 0 until dev.interfaceCount) {
-                    val itf = dev.getInterface(i)
-                    var hasIn = false
-                    var hasOut = false
-                    for (e in 0 until itf.endpointCount) {
-                        val ep = itf.getEndpoint(e)
-                        if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK) {
-                            if (ep.direction == UsbConstants.USB_DIR_IN) hasIn = true
-                            else hasOut = true
-                        }
-                    }
-                    if (hasIn && hasOut) {
-                        Log.i(TAG, "Falling back to interface $i (class=0x${itf.interfaceClass.toString(16)}) with bulk endpoints")
-                        selectedIface = itf
-                        break
-                    }
+        }
+
+        // Last fallback: any interface with both bulk directions.
+        if (selectedIface == null) {
+            for (i in 0 until dev.interfaceCount) {
+                val candidate = dev.getInterface(i)
+
+                if (hasBulkPair(candidate)) {
+                    selectedIface = candidate
+                    selectedIndex = i
+                    Log.i(TAG, "Using fallback bulk interface index=$i")
+                    break
                 }
             }
         }
+
         if (selectedIface == null) {
-            lastStatus = "No bulk interface on ${dev.deviceName} (interfaces=${dev.interfaceCount}, devClass=$devClass)"
+            lastStatus =
+                "No interface with both bulk IN and OUT on ${dev.deviceName}"
+
             Log.w(TAG, lastStatus)
             conn.close()
             return false
         }
+
+        Log.i(TAG, "Selected ${describeInterface(selectedIface, selectedIndex)}")
+
         if (!conn.claimInterface(selectedIface, true)) {
             lastStatus = "claimInterface(${selectedIface.id}) failed"
             Log.w(TAG, lastStatus)
@@ -196,14 +299,21 @@ object UsbBridge {
 
         var inEp: UsbEndpoint? = null
         var outEp: UsbEndpoint? = null
+
         for (i in 0 until selectedIface.endpointCount) {
             val ep = selectedIface.getEndpoint(i)
+
             if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK) {
-                if (ep.direction == UsbConstants.USB_DIR_IN) inEp = ep else outEp = ep
+                if (ep.direction == UsbConstants.USB_DIR_IN) {
+                    inEp = ep
+                } else if (ep.direction == UsbConstants.USB_DIR_OUT) {
+                    outEp = ep
+                }
             }
         }
+
         if (inEp == null || outEp == null) {
-            lastStatus = "No bulk IN/OUT on interface ${selectedIface.id}"
+            lastStatus = "Bulk endpoints unavailable after interface selection"
             Log.w(TAG, lastStatus)
             conn.releaseInterface(selectedIface)
             conn.close()
@@ -215,23 +325,15 @@ object UsbBridge {
         iface = selectedIface
         epIn = inEp
         epOut = outEp
-        // Report the interface the same way MainActivity's "Detect Device"
-        // diagnostic does (positional index into getInterface(i)), not
-        // selectedIface.id (the descriptor's own bInterfaceNumber field).
-        // The two numbers don't have to match -- composite MTK USB
-        // descriptors commonly declare interface numbers out of the order
-        // Android returns them in -- and logging the descriptor's number
-        // here made it look like the wrong interface had been claimed even
-        // when the actually-selected one had the correct class and bulk
-        // endpoints all along.
-        var selectedIdx = -1
-        for (i in 0 until dev.interfaceCount) {
-            if (dev.getInterface(i) === selectedIface) { selectedIdx = i; break }
-        }
-        lastStatus = "connected vid=0x${dev.vendorId.toString(16)} pid=0x${dev.productId.toString(16)} " +
-            "iface[$selectedIdx] (bInterfaceNumber=${selectedIface.id}) class=0x${selectedIface.interfaceClass.toString(16)} " +
-            "epIn=0x${inEp.address.toString(16)}(${inEp.maxPacketSize}) " +
-            "epOut=0x${outEp.address.toString(16)}(${outEp.maxPacketSize})"
+
+        lastStatus =
+            "connected vid=0x${dev.vendorId.toString(16)} " +
+            "pid=0x${dev.productId.toString(16)} " +
+            "iface[$selectedIndex] id=${selectedIface.id} " +
+            "class=0x${selectedIface.interfaceClass.toString(16)} " +
+            "epIn=0x${inEp.address.toString(16)} " +
+            "epOut=0x${outEp.address.toString(16)}"
+
         Log.i(TAG, lastStatus)
         return true
     }
@@ -239,11 +341,14 @@ object UsbBridge {
     @JvmStatic
     fun close(reset: Boolean) {
         try {
-            iface?.let { connection?.releaseInterface(it) }
+            iface?.let {
+                connection?.releaseInterface(it)
+            }
             connection?.close()
         } catch (e: Exception) {
             Log.w(TAG, "close() error: ${e.message}")
         }
+
         connection = null
         iface = null
         epIn = null
@@ -252,14 +357,14 @@ object UsbBridge {
         lastStatus = "closed"
     }
 
-    /** Abort an in-flight transfer so a cancelled command can return. */
     @JvmStatic
     fun abort() {
         close(false)
     }
 
     @JvmStatic
-    fun isConnected(): Boolean = connection != null && epIn != null && epOut != null
+    fun isConnected(): Boolean =
+        connection != null && epIn != null && epOut != null
 
     @JvmStatic
     fun getMaxPacketIn(): Int = epIn?.maxPacketSize ?: 0
@@ -270,108 +375,78 @@ object UsbBridge {
     @JvmStatic
     fun bulkWrite(data: ByteArray, timeout: Int): Int {
         if (UiBridge.isCancelled()) return -1
+
         val conn = connection ?: return -1
         val ep = epOut ?: return -1
+
         val n = conn.bulkTransfer(ep, data, data.size, timeout)
-        if (n < 0) Log.w(TAG, "bulkWrite failed n=$n len=${data.size} timeout=$timeout")
+
+        if (n < 0) {
+            Log.w(TAG, "bulkWrite failed n=$n len=${data.size} timeout=$timeout")
+        }
+
         return n
     }
 
     @JvmStatic
     fun bulkRead(length: Int, timeout: Int): ByteArray {
         if (UiBridge.isCancelled()) return ByteArray(0)
+
         val conn = connection ?: return ByteArray(0)
         val ep = epIn ?: return ByteArray(0)
+
         val buf = ByteArray(length.coerceAtLeast(1))
         val n = conn.bulkTransfer(ep, buf, buf.size, timeout)
+
         return if (n > 0) buf.copyOf(n) else ByteArray(0)
     }
 
     @JvmStatic
-    fun controlTransferOut(requestType: Int, request: Int, value: Int, index: Int, data: ByteArray, timeout: Int): Int {
+    fun controlTransferOut(
+        requestType: Int,
+        request: Int,
+        value: Int,
+        index: Int,
+        data: ByteArray,
+        timeout: Int
+    ): Int {
         val conn = connection ?: return -1
-        return conn.controlTransfer(requestType, request, value, index, data, data.size, timeout)
+
+        return conn.controlTransfer(
+            requestType,
+            request,
+            value,
+            index,
+            data,
+            data.size,
+            timeout
+        )
     }
 
     @JvmStatic
-    fun controlTransferIn(requestType: Int, request: Int, value: Int, index: Int, length: Int, timeout: Int): ByteArray {
+    fun controlTransferIn(
+        requestType: Int,
+        request: Int,
+        value: Int,
+        index: Int,
+        length: Int,
+        timeout: Int
+    ): ByteArray {
         val conn = connection ?: return ByteArray(0)
         val buf = ByteArray(length.coerceAtLeast(0))
+
         if (buf.isEmpty()) return buf
-        val n = conn.controlTransfer(requestType, request, value, index, buf, buf.size, timeout)
+
+        val n = conn.controlTransfer(
+            requestType,
+            request,
+            value,
+            index,
+            buf,
+            buf.size,
+            timeout
+        )
+
         return if (n > 0) buf.copyOf(n) else ByteArray(0)
-    }
-
-    /**
-     * Android equivalent of the desktop Kamakiri exploit's raw-pyusb
-     * reset dance (kamakiri.py Kamakiri.exploit()).
-     *
-     * After the watchdog-reset payload runs, the device briefly drops off
-     * the bus and re-enumerates. Desktop mtkclient re-opens it with pyusb
-     * and disables libusb's managed interface claim so a control transfer
-     * can go out without re-claiming the (now stale) interface. On Android
-     * that workaround isn't needed: control transfers addressed to
-     * endpoint 0 target the device itself, not a claimed interface, so a
-     * plain openDevice() + controlTransfer() is sufficient -- no
-     * claimInterface() call at all.
-     *
-     * This does not touch the primary `device`/`connection`/`iface` state;
-     * it opens and closes its own short-lived connection so it can't
-     * disturb a session the rest of the class is mid-way through.
-     */
-    @JvmStatic
-    fun waitAndRawControlTransfer(
-        vid: Int, waitMs: Int,
-        requestType: Int, request: Int, value: Int, index: Int, length: Int
-    ): Boolean {
-        val mgr = manager
-        if (mgr == null) {
-            lastStatus = "Kamakiri: UsbManager is null (init not called?)"
-            Log.e(TAG, lastStatus)
-            return false
-        }
-
-        val deadline = System.currentTimeMillis() + waitMs.coerceAtLeast(0)
-        var dev: UsbDevice? = null
-        while (System.currentTimeMillis() < deadline) {
-            val candidate = mgr.deviceList?.values?.firstOrNull { it.vendorId == vid }
-            if (candidate != null && mgr.hasPermission(candidate)) {
-                dev = candidate
-                break
-            }
-            try {
-                Thread.sleep(50)
-            } catch (_: InterruptedException) {
-                break
-            }
-        }
-        if (dev == null) {
-            lastStatus = "Kamakiri: device (vid=0x${vid.toString(16)}) did not reappear with " +
-                "USB permission within ${waitMs}ms after the reset. If it re-enumerated with a " +
-                "new device id, tap Detect Device again quickly and retry."
-            Log.w(TAG, lastStatus)
-            return false
-        }
-
-        val conn = mgr.openDevice(dev)
-        if (conn == null) {
-            lastStatus = "Kamakiri: openDevice() failed on reappeared device"
-            Log.w(TAG, lastStatus)
-            return false
-        }
-        return try {
-            val len = length.coerceAtLeast(0)
-            val buf = if (len > 0) ByteArray(len) else null
-            val n = conn.controlTransfer(requestType, request, value, index, buf, len, 2000)
-            lastStatus = "Kamakiri: raw control transfer after reset -> $n"
-            Log.i(TAG, lastStatus)
-            n >= 0
-        } catch (e: Exception) {
-            lastStatus = "Kamakiri: raw control transfer threw: ${e.message}"
-            Log.w(TAG, lastStatus)
-            false
-        } finally {
-            conn.close()
-        }
     }
 }
