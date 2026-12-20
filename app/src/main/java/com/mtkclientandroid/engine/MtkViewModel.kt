@@ -196,25 +196,32 @@ private fun ingestStatus(chunk: String) {
         }
     }
 
-    fun onPermissionResult(device: UsbDevice?, granted: Boolean) {
-        val name = device?.deviceName ?: "device"
-        if (granted) {
-            appendLog("USB permission granted for $name\n")
-            device?.let {
-                _deviceInfo.update { info ->
-                    info.copy(vid = it.vendorId, pid = it.productId)
-                }
+    
+fun onPermissionResult(device: UsbDevice?, granted: Boolean) {
+    val name = device?.deviceName ?: "device"
+
+    if (granted) {
+        appendLog("USB permission granted for $name\n")
+
+        device?.let {
+            _deviceInfo.update { info ->
+                info.copy(vid = it.vendorId, pid = it.productId)
             }
-            if (!running.get()) _deviceState.value = DeviceUiState.Connected(null)
-        } else {
-            appendLog("USB permission denied for $name\n")
-            _deviceState.value = DeviceUiState.Error("USB permission denied")
-            _lastError.value = LastError(
-                friendly = "USB permission was denied. Detect the device and grant access, then try again.",
-                detail = "UsbManager.EXTRA_PERMISSION_GRANTED=false device=$name"
-            )
         }
+
+        if (!running.get()) {
+            _deviceState.value = DeviceUiState.Detecting
+        }
+    } else {
+        appendLog("USB permission denied for $name\n")
+        _deviceState.value = DeviceUiState.Error("USB permission denied")
+
+        _lastError.value = LastError(
+            friendly = "USB permission was denied. Detect the device and grant access, then try again.",
+            detail = "UsbManager.EXTRA_PERMISSION_GRANTED=false device=$name"
+        )
     }
+}
 
     fun detectDevice() {
         val manager = getApplication<Application>().getSystemService(Context.USB_SERVICE) as UsbManager
