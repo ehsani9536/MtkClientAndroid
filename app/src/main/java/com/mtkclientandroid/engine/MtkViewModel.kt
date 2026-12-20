@@ -121,51 +121,63 @@ class MtkViewModel(app: Application) : AndroidViewModel(app) {
         _terminalText.value = ""
         _lastError.value = null
     }
+    
+private fun ingestStatus(chunk: String) {
+    val lower = chunk.lowercase()
 
-    private fun ingestStatus(chunk: String) {
-        val lower = chunk.lowercase()
-        ModeParser.inferChip(chunk)?.let { chip ->
-            _deviceInfo.update { it.copy(chip = chip) }
-        }
-        ModeParser.inferTargetConfig(chunk)?.let { cfg ->
-            _deviceInfo.update { it.copy(targetConfig = cfg) }
-        }
-        val mode = ModeParser.inferMode(chunk)
-        if (running.get()) {
-            if (mode != null) {
-                _deviceState.update { cur ->
-                    if (cur is DeviceUiState.Running) cur else cur
-                }
-            }
-            return
-        }
-        if ("permission denied" in lower) {
-            _deviceState.value = DeviceUiState.Error("USB permission denied")
-            return
-        }
-        if ("permission granted" in lower || "already have permission" in lower) {
-            val vid = UsbBridge.getVid().takeIf { it > 0 }
-            val pid = UsbBridge.getPid().takeIf { it > 0 }
-            if (vid != null) _deviceInfo.update { it.copy(vid = vid, pid = pid) }
-            _deviceState.value = DeviceUiState.Connected(mode)
-            return
-        }
-        if (UsbBridge.isConnected()) {
+    ModeParser.inferChip(chunk)?.let { chip ->
+        _deviceInfo.update { it.copy(chip = chip) }
+    }
+
+    ModeParser.inferTargetConfig(chunk)?.let { cfg ->
+        _deviceInfo.update { it.copy(targetConfig = cfg) }
+    }
+
+    val mode = ModeParser.inferMode(chunk)
+
+    if (running.get()) {
+        return
+    }
+
+    if ("permission denied" in lower) {
+        _deviceState.value = DeviceUiState.Error("USB permission denied")
+        return
+    }
+
+    if ("permission granted" in lower ||
+        "already have permission" in lower
+    ) {
+        val vid = UsbBridge.getVid().takeIf { it > 0 }
+        val pid = UsbBridge.getPid().takeIf { it > 0 }
+
+        if (vid != null) {
             _deviceInfo.update {
-                it.copy(
-                    vid = UsbBridge.getVid().takeIf { v -> v > 0 } ?: it.vid,
-                    pid = UsbBridge.getPid().takeIf { v -> v > 0 } ?: it.pid
-                )
+                it.copy(vid = vid, pid = pid)
             }
-            _deviceState.update { cur ->
-                if (cur is DeviceUiState.Connected) {
-                    cur.copy(mode = mode ?: cur.mode)
-                } else {
-                    DeviceUiState.Connected(mode)
-                }
+        }
+
+        // USB permission does not mean the interface is connected.
+        _deviceState.value = DeviceUiState.Detecting
+        return
+    }
+
+    if (UsbBridge.isConnected()) {
+        _deviceInfo.update {
+            it.copy(
+                vid = UsbBridge.getVid().takeIf { v -> v > 0 } ?: it.vid,
+                pid = UsbBridge.getPid().takeIf { v -> v > 0 } ?: it.pid
+            )
+        }
+
+        _deviceState.update { cur ->
+            if (cur is DeviceUiState.Connected) {
+                cur.copy(mode = mode ?: cur.mode)
+            } else {
+                DeviceUiState.Connected(mode)
             }
         }
     }
+}
 
     fun onUsbAttached() {
         if (running.get()) return
